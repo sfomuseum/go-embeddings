@@ -19,7 +19,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-const YZMA_LLAMACPP_VERSION string = "v1.0.0"
+const YZMA_LLAMACPP_VERSION string = "v1.1.0"
 
 // YzmaEmbedder implements the `Embedder` interface using the `hybridgroup/yzma` package to derive embeddings.
 type YzmaEmbedder[T Float] struct {
@@ -417,6 +417,14 @@ func (e *YzmaEmbedder[T]) TextEmbeddings(ctx context.Context, req *EmbeddingsReq
 
 	tokens := llama.Tokenize(vocab, body, true, true)
 
+	// llama.cpp aborts the whole process (GGML_ASSERT) if a batch exceeds n_batch so check first.
+
+	max_tokens := int(llama.NBatch(emb_ctx))
+	
+	if  max_tokens > 0 && len(tokens) > max_tokens {
+		return nil, fmt.Errorf("Input is too long, %d tokens exceeds the batch size of %d (llama.cpp caps this at the context size, see ?batch-size and ?context-size parameters)", len(tokens), max_tokens)
+	}
+
 	batch := llama.BatchGetOne(tokens)
 
 	ret, err := llama.Decode(emb_ctx, batch)
@@ -671,6 +679,7 @@ func (e *YzmaEmbedder[T]) acquireSlot(ctx context.Context, req *EmbeddingsReques
 		model_ctx := llama.ContextDefaultParams()
 		model_ctx.NCtx = uint32(e.context_sz)
 		model_ctx.NBatch = uint32(e.batch_sz)
+		model_ctx.NUbatch = uint32(e.batch_sz)
 		model_ctx.PoolingType = e.pooling_type
 		model_ctx.Embeddings = 1
 
