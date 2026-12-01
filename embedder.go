@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aaronland/go-roster"
+	"github.com/aaronland/go-roster/v2"
 )
 
 // Embedder defines an interface for generating (vector) embeddings
@@ -19,9 +19,27 @@ type Embedder[T Float] interface {
 
 // EmbedderInitializationFunc is a function defined by individual embedder package and used to create
 // an instance of that embedder
-type EmbedderInitializationFunc[T Float] func(ctx context.Context, uri string) (Embedder[T], error)
+type EmbedderInitializationFunc[T Float] = roster.Factory[Embedder[T]]
 
-var embedder_roster roster.Roster
+// go-roster registries are typed so there is one per supported floating point precision.
+var embedder_registry32 = roster.NewRegistry[Embedder[float32]]()
+var embedder_registry64 = roster.NewRegistry[Embedder[float64]]()
+
+func embedderRegistry[T Float]() (*roster.Registry[Embedder[T]], error) {
+
+	var r any
+
+	switch any(*new(T)).(type) {
+	case float32:
+		r = embedder_registry32
+	case float64:
+		r = embedder_registry64
+	default:
+		return nil, fmt.Errorf("Unsupported embedder type")
+	}
+
+	return r.(*roster.Registry[Embedder[T]]), nil
+}
 
 func MustRegisterEmbedder[T Float](ctx context.Context, scheme string, init_func EmbedderInitializationFunc[T]) {
 
@@ -36,29 +54,13 @@ func MustRegisterEmbedder[T Float](ctx context.Context, scheme string, init_func
 // used to create new `Embedder` instances by the `NewEmbedder` method.
 func RegisterEmbedder[T Float](ctx context.Context, scheme string, init_func EmbedderInitializationFunc[T]) error {
 
-	err := ensureEmbedderRoster()
+	r, err := embedderRegistry[T]()
 
 	if err != nil {
 		return err
 	}
 
-	return embedder_roster.Register(ctx, scheme, init_func)
-}
-
-func ensureEmbedderRoster() error {
-
-	if embedder_roster == nil {
-
-		r, err := roster.NewDefaultRoster()
-
-		if err != nil {
-			return err
-		}
-
-		embedder_roster = r
-	}
-
-	return nil
+	return r.Register(ctx, scheme, init_func)
 }
 
 func NewEmbedder64(ctx context.Context, uri string) (Embedder[float64], error) {
@@ -105,39 +107,32 @@ func ensureSuffix(uri string, suffix string) (string, error) {
 // function) have been registered by the `RegisterEmbedder` method.
 func NewEmbedder[T Float](ctx context.Context, uri string) (Embedder[T], error) {
 
-	u, err := url.Parse(uri)
+	r, err := embedderRegistry[T]()
 
 	if err != nil {
 		return nil, err
 	}
 
-	scheme := u.Scheme
-
-	i, err := embedder_roster.Driver(ctx, scheme)
-
-	if err != nil {
-		return nil, err
-	}
-
-	init_func := i.(EmbedderInitializationFunc[T])
-	return init_func(ctx, uri)
+	return r.New(ctx, uri)
 }
 
 // Schemes returns the list of schemes that have been registered.
 func EmbedderSchemes() []string {
 
 	ctx := context.Background()
+
+	seen := make(map[string]bool)
 	schemes := []string{}
 
-	err := ensureEmbedderRoster()
-
-	if err != nil {
-		return schemes
+	for _, s := range embedder_registry32.Schemes(ctx) {
+		seen[s] = true
+		schemes = append(schemes, s)
 	}
 
-	for _, dr := range embedder_roster.Drivers(ctx) {
-		scheme := fmt.Sprintf("%s://", strings.ToLower(dr))
-		schemes = append(schemes, scheme)
+	for _, s := range embedder_registry64.Schemes(ctx) {
+		if !seen[s] {
+			schemes = append(schemes, s)
+		}
 	}
 
 	sort.Strings(schemes)

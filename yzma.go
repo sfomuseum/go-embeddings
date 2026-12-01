@@ -19,7 +19,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-const YZMA_LLAMACPP_VERSION string = "v1.0.0"
+const YZMA_LLAMACPP_VERSION string = "v1.1.0"
 
 // YzmaEmbedder implements the `Embedder` interface using the `hybridgroup/yzma` package to derive embeddings.
 type YzmaEmbedder[T Float] struct {

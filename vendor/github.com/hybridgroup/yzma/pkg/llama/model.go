@@ -3,6 +3,7 @@ package llama
 import (
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"unsafe"
 
@@ -25,11 +26,16 @@ var (
 	ffiTypeModelQuantizeParams = ffi.NewType(&ffi.TypeSint32, &ffi.TypeSint32,
 		&ffi.TypeSint32, &ffi.TypeSint32, &ffi.TypeUint8, &ffi.TypeUint8, &ffi.TypeUint8, &ffi.TypeUint8, &ffi.TypeUint8, &ffi.TypeUint8,
 		&ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer,
-		&ffiTypeSize)
+		&ffiTypeSize, &ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer,
+		&ffi.TypeFloat, &ffi.TypeSint64, &ffi.TypePointer, &ffi.TypePointer,
+		&ffi.TypePointer, &ffi.TypePointer)
 )
 
 // ErrModelNoDecisionLabel means the llama.cpp library does not export llama_model_decision_label.
 var ErrModelNoDecisionLabel = errors.New("llama_model_decision_label not found in library")
+
+// ErrModelNoMetaArr means the llama.cpp library does not export llama_model_meta_arr_n and llama_model_meta_arr_str.
+var ErrModelNoMetaArr = errors.New("llama_model_meta_arr_n not found in library")
 
 var (
 	// LLAMA_API struct llama_model_params          llama_model_default_params(void);
@@ -85,6 +91,12 @@ var (
 
 	// LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
 	modelNLayerNextNFunc ffi.Fun
+
+	// LLAMA_API const int32_t * llama_model_target_layer_ids(const struct llama_model * model);
+	modelTargetLayerIDsFunc ffi.Fun
+
+	// LLAMA_API uint32_t llama_model_target_layer_ids_n(const struct llama_model * model);
+	modelTargetLayerIDsNFunc ffi.Fun
 
 	// LLAMA_API int32_t llama_model_n_head     (const struct llama_model * model);
 	modelNHeadFunc ffi.Fun
@@ -148,6 +160,13 @@ var (
 	// Get sampling metadata key name. Returns nullptr if the key is invalid
 	// LLAMA_API const char * llama_model_meta_key_str(enum llama_model_meta_key key);
 	modelMetaKeyStrFunc ffi.Fun
+
+	// LLAMA_API int32_t llama_model_meta_arr_n(const struct llama_model * model, const char * key);
+	modelMetaArrNFunc ffi.Fun
+
+	// LLAMA_API const char * llama_model_meta_arr_str(const struct llama_model * model, const char * key, int32_t i);
+	modelMetaArrStrFunc ffi.Fun
+	hasModelMetaArr     bool
 
 	// LLAMA_API struct llama_model_quantize_params llama_model_quantize_default_params(void);
 	modelQuantizeDefaultParamsFunc ffi.Fun
@@ -236,6 +255,14 @@ func loadModelFuncs(lib loader.Lib) error {
 		return loadError("llama_model_n_layer_nextn", err)
 	}
 
+	if modelTargetLayerIDsFunc, err = lib.Prep("llama_model_target_layer_ids", &ffi.TypePointer, &ffi.TypePointer); err != nil {
+		return loadError("llama_model_target_layer_ids", err)
+	}
+
+	if modelTargetLayerIDsNFunc, err = lib.Prep("llama_model_target_layer_ids_n", &ffi.TypeUint32, &ffi.TypePointer); err != nil {
+		return loadError("llama_model_target_layer_ids_n", err)
+	}
+
 	if modelNHeadFunc, err = lib.Prep("llama_model_n_head", &ffi.TypeSint32, &ffi.TypePointer); err != nil {
 		return loadError("llama_model_n_head", err)
 	}
@@ -319,6 +346,14 @@ func loadModelFuncs(lib loader.Lib) error {
 
 	if modelMetaKeyStrFunc, err = lib.Prep("llama_model_meta_key_str", &ffi.TypePointer, &ffi.TypeSint32); err != nil {
 		return loadError("llama_model_meta_key_str", err)
+	}
+
+	// Older libraries do not have the array metadata API, so it is optional.
+	hasModelMetaArr = false
+	if modelMetaArrNFunc, err = lib.Prep("llama_model_meta_arr_n", &ffi.TypeSint32, &ffi.TypePointer, &ffi.TypePointer); err == nil {
+		if modelMetaArrStrFunc, err = lib.Prep("llama_model_meta_arr_str", &ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer, &ffi.TypeSint32); err == nil {
+			hasModelMetaArr = true
+		}
 	}
 
 	if modelQuantizeDefaultParamsFunc, err = lib.Prep("llama_model_quantize_default_params", &ffiTypeModelQuantizeParams); err != nil {
@@ -540,6 +575,27 @@ func ModelNLayerNextN(model Model) int32 {
 	modelNLayerNextNFunc.Call(unsafe.Pointer(&result), unsafe.Pointer(&model))
 
 	return int32(result)
+}
+
+// ModelTargetLayerIDs returns a copy of the target model layer IDs that a draft model reads features from.
+// It returns nil when the model declares none.
+func ModelTargetLayerIDs(model Model) []int32 {
+	if model == 0 {
+		return nil
+	}
+	var n ffi.Arg
+	modelTargetLayerIDsNFunc.Call(unsafe.Pointer(&n), unsafe.Pointer(&model))
+	if uint32(n) == 0 {
+		return nil
+	}
+
+	var ids *int32
+	modelTargetLayerIDsFunc.Call(unsafe.Pointer(&ids), unsafe.Pointer(&model))
+	if ids == nil {
+		return nil
+	}
+
+	return slices.Clone(unsafe.Slice(ids, uint32(n)))
 }
 
 // ModelNHead returns the number of attention heads in the Model.
@@ -895,6 +951,47 @@ func ModelMetaKeyStr(key ModelMetaKey) string {
 		return ""
 	}
 	return utils.BytePtrToString(ptr)
+}
+
+// ModelMetaArrN returns the number of elements in the metadata string array key, or -1 if there is no such array.
+// Only the tokenizer.tts_dicts and tokenizer.tts_dict.* arrays are available.
+func ModelMetaArrN(model Model, key string) (int32, error) {
+	if !hasModelMetaArr {
+		return -1, ErrModelNoMetaArr
+	}
+	if model == 0 {
+		return -1, errors.New("invalid model handle")
+	}
+	keyPtr, err := utils.BytePtrFromString(key)
+	if err != nil {
+		return -1, err
+	}
+
+	var result ffi.Arg
+	modelMetaArrNFunc.Call(unsafe.Pointer(&result), unsafe.Pointer(&model), unsafe.Pointer(&keyPtr))
+	return int32(result), nil
+}
+
+// ModelMetaArrStr returns element i of the metadata string array key.
+// It returns false when there is no such array or i is out of range.
+func ModelMetaArrStr(model Model, key string, i int32) (string, bool, error) {
+	if !hasModelMetaArr {
+		return "", false, ErrModelNoMetaArr
+	}
+	if model == 0 {
+		return "", false, errors.New("invalid model handle")
+	}
+	keyPtr, err := utils.BytePtrFromString(key)
+	if err != nil {
+		return "", false, err
+	}
+
+	var ptr *byte
+	modelMetaArrStrFunc.Call(unsafe.Pointer(&ptr), unsafe.Pointer(&model), unsafe.Pointer(&keyPtr), &i)
+	if ptr == nil {
+		return "", false, nil
+	}
+	return utils.BytePtrToString(ptr), true, nil
 }
 
 // SetTensorBufOverrides sets tensor buffer overrides for Mixture of Experts (MoE) execution.

@@ -14,6 +14,9 @@ import (
 // ErrNoGenAudio is returned when libmtmd does not have the audio generation API.
 var ErrNoGenAudio = errors.New("mtmd_helper_gen_audio not found in library")
 
+// ErrNoGenAudioG2P is returned when libmtmd does not have mtmd_gen_audio_g2p.
+var ErrNoGenAudioG2P = errors.New("mtmd_gen_audio_g2p not found in library")
+
 // HelperGenAudio is an opaque handle to a stateful audio generation helper.
 // Free it before its llama and mtmd contexts, and never call it at the same time as other users of them.
 type HelperGenAudio uintptr
@@ -40,8 +43,8 @@ const (
 	HelperGenAudioOutMixed
 )
 
-// HelperGenAudioInput mirrors the C struct mtmd_helper_gen_audio_inp of llama.cpp b12219 and later.
-// Use SetPrompt and SetLang to fill the string fields.
+// HelperGenAudioInput mirrors the C struct mtmd_helper_gen_audio_inp of llama.cpp b12458 and later.
+// Use SetPrompt, SetSpeakerRefText and SetLang to fill the string fields.
 type HelperGenAudioInput struct {
 	// Stream means HelperGenAudioGetOutput must be called after each HelperGenAudioStepGen.
 	Stream bool
@@ -54,6 +57,8 @@ type HelperGenAudioInput struct {
 	OutMode HelperGenAudioOutMode
 	// SpeakerRef is an optional audio clip to clone or a voice from GenAudioGetVoice.
 	SpeakerRef Bitmap
+	// SpeakerRefText is an optional transcript of SpeakerRef. It must stay valid until HelperGenAudioSetInput returns.
+	SpeakerRefText *byte
 	// Lang is optional. It must stay valid until HelperGenAudioSetInput returns.
 	Lang *byte
 	TopK int32
@@ -61,8 +66,16 @@ type HelperGenAudioInput struct {
 	// Temp is the audio frame temperature. Below 0 is the model default and 0 is greedy.
 	Temp float32
 	// Seed is the random seed. math.MaxUint32 gives a random one.
-	Seed    uint32
-	OutType HelperGenAudioOutType
+	Seed uint32
+	// Speed is the speaking speed relative to the model pace. 1 is the model default.
+	Speed float32
+	// Loudness is the target loudness in LUFS, below 0. 0 is the model default.
+	Loudness float32
+	// CFGScale is the classifier free guidance scale, 1 is no guidance. 0 is the model default.
+	CFGScale float32
+	// FlowSteps is the number of flow matching solver steps. 0 is the model default.
+	FlowSteps int32
+	OutType   HelperGenAudioOutType
 }
 
 // SetPrompt copies text into the input as the prompt.
@@ -75,6 +88,20 @@ func (in *HelperGenAudioInput) SetPrompt(text string) {
 	buf := []byte(text)
 	in.Prompt = &buf[0]
 	in.PromptLen = uint64(len(buf))
+}
+
+// SetSpeakerRefText copies text into the input as the speaker reference transcript. Empty text clears it.
+func (in *HelperGenAudioInput) SetSpeakerRefText(text string) error {
+	if text == "" {
+		in.SpeakerRefText = nil
+		return nil
+	}
+	p, err := utils.BytePtrFromString(text)
+	if err != nil {
+		return err
+	}
+	in.SpeakerRefText = p
+	return nil
 }
 
 // SetLang copies lang into the input. An empty lang clears it.
@@ -94,8 +121,9 @@ func (in *HelperGenAudioInput) SetLang(lang string) error {
 var (
 	// ffiTypeHelperGenAudioInput mirrors struct mtmd_helper_gen_audio_inp
 	ffiTypeHelperGenAudioInput = ffi.NewType(&ffi.TypeUint8, &ffi.TypeSint32, &ffi.TypePointer, &ffiTypeSize,
-		&ffi.TypeSint32, &ffi.TypeSint32, &ffi.TypePointer, &ffi.TypePointer,
-		&ffi.TypeSint32, &ffi.TypeFloat, &ffi.TypeFloat, &ffi.TypeUint32, &ffi.TypeSint32)
+		&ffi.TypeSint32, &ffi.TypeSint32, &ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer,
+		&ffi.TypeSint32, &ffi.TypeFloat, &ffi.TypeFloat, &ffi.TypeUint32, &ffi.TypeFloat, &ffi.TypeFloat,
+		&ffi.TypeFloat, &ffi.TypeSint32, &ffi.TypeSint32)
 
 	// MTMD_API struct mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default(void);
 	helperGenAudioInpDefaultFunc ffi.Fun
@@ -132,14 +160,22 @@ var (
 	// MTMD_API mtmd_bitmap * mtmd_gen_audio_get_voice(const mtmd_context * ctx, const char * name);
 	genAudioGetVoiceFunc ffi.Fun
 
+	// MTMD_API int32_t mtmd_gen_audio_g2p(const mtmd_context * ctx, const char * word, char * buf, size_t buf_size);
+	genAudioG2PFunc ffi.Fun
+
 	hasHelperGenAudio bool
 	hasGenAudioVoice  bool
+	hasGenAudioG2P    bool
 )
 
 func loadGenAudioFuncs(lib loader.Lib) error {
 	// Older libraries do not have the audio generation API, so it is optional.
 	hasHelperGenAudio = loadHelperGenAudioFuncs(lib)
 	hasGenAudioVoice = loadGenAudioVoiceFuncs(lib)
+
+	var err error
+	genAudioG2PFunc, err = lib.Prep("mtmd_gen_audio_g2p", &ffi.TypeSint32, &ffi.TypePointer, &ffi.TypePointer, &ffi.TypePointer, &ffiTypeSize)
+	hasGenAudioG2P = err == nil
 	return nil
 }
 
@@ -408,4 +444,37 @@ func GenAudioGetVoice(ctx Context, name string) (Bitmap, error) {
 	}
 	genAudioGetVoiceFunc.Call(unsafe.Pointer(&bitmap), unsafe.Pointer(&ctx), unsafe.Pointer(&namePtr))
 	return bitmap, nil
+}
+
+const (
+	genAudioG2PBufSize = 256
+	genAudioG2PMaxSize = 64 * 1024
+)
+
+// GenAudioG2P returns the pronunciation of word from the letter to sound model of the mmproj.
+// The phonemes are separated by spaces in the notation of the model, CMUdict for tiny-voca.
+// It returns an empty string when the model has no letter to sound model or no pronunciation for word.
+func GenAudioG2P(ctx Context, word string) (string, error) {
+	if !hasGenAudioG2P {
+		return "", ErrNoGenAudioG2P
+	}
+	if ctx == 0 {
+		return "", errors.New("invalid mtmd context handle")
+	}
+	wordPtr, err := utils.BytePtrFromString(word)
+	if err != nil {
+		return "", err
+	}
+
+	for size := genAudioG2PBufSize; size <= genAudioG2PMaxSize; size *= 2 {
+		buf := make([]byte, size)
+		bufPtr := unsafe.SliceData(buf)
+		bufLen := uint64(size)
+		var result ffi.Arg
+		genAudioG2PFunc.Call(unsafe.Pointer(&result), unsafe.Pointer(&ctx), unsafe.Pointer(&wordPtr), unsafe.Pointer(&bufPtr), &bufLen)
+		if n := int32(result); n >= 0 && int(n) < size {
+			return string(buf[:n]), nil
+		}
+	}
+	return "", fmt.Errorf("mtmd_gen_audio_g2p output for %q is over %d bytes", word, genAudioG2PMaxSize)
 }
