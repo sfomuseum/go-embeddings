@@ -867,6 +867,13 @@ func (e *YzmaEmbedder[T]) fetchModel(ctx context.Context, model_uri string) (str
 		switch u.Scheme {
 		case "http", "https":
 
+			// Reuse a model already present in the Hugging Face cache
+
+			if hf_path, ok := findInHuggingFaceCache(u); ok {
+				slog.Debug("Using Hugging Face cache", "path", hf_path)
+				return hf_path, nil
+			}
+
 			// To do: Better progress indicator...
 
 			slog.Debug("Download model", "model", model_uri, "target", e.model_root)
@@ -891,6 +898,89 @@ func (e *YzmaEmbedder[T]) fetchModel(ctx context.Context, model_uri string) (str
 
 	slog.Debug("Got model", "path", model_path)
 	return model_path, nil
+}
+
+// huggingFaceHubCache returns the Hugging Face hub cache directory, honoring
+// HF_HUB_CACHE and HF_HOME like the huggingface_hub library does.
+func huggingFaceHubCache() string {
+
+	if d := os.Getenv("HF_HUB_CACHE"); d != "" {
+		return d
+	}
+
+	if d := os.Getenv("HF_HOME"); d != "" {
+		return filepath.Join(d, "hub")
+	}
+
+	home, err := os.UserHomeDir()
+
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Join(home, ".cache", "huggingface", "hub")
+}
+
+// findInHuggingFaceCache looks for the file referenced by a
+// https://huggingface.co/<org>/<repo>/resolve/<rev>/<file> URL in the local
+// Hugging Face cache (models--<org>--<repo>/snapshots/<hash>/<file>).
+func findInHuggingFaceCache(u *url.URL) (string, bool) {
+
+	if u.Host != "huggingface.co" && u.Host != "www.huggingface.co" {
+		return "", false
+	}
+
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+
+	// org / repo / resolve|blob|raw / rev / file...
+
+	if len(parts) < 5 || parts[2] != "resolve" {
+		return "", false
+	}
+
+	for _, p := range parts {
+		if p == ".." || p == "" {
+			return "", false
+		}
+	}
+
+	org, repo, rev := parts[0], parts[1], parts[3]
+	rel := filepath.Join(parts[4:]...)
+
+	cache := huggingFaceHubCache()
+
+	if cache == "" {
+		return "", false
+	}
+
+	repo_dir := filepath.Join(cache, "models--"+org+"--"+repo)
+
+	var candidates []string
+
+	// Revision may be a branch/tag name (resolved via refs/) or a commit hash
+
+	if ref, err := os.ReadFile(filepath.Join(repo_dir, "refs", filepath.FromSlash(rev))); err == nil {
+		candidates = append(candidates, filepath.Join(repo_dir, "snapshots", strings.TrimSpace(string(ref)), rel))
+	}
+
+	candidates = append(candidates, filepath.Join(repo_dir, "snapshots", rev, rel))
+
+	// Last resort: any cached snapshot containing the file
+
+	if matches, err := filepath.Glob(filepath.Join(repo_dir, "snapshots", "*", rel)); err == nil {
+		candidates = append(candidates, matches...)
+	}
+
+	for _, c := range candidates {
+
+		// Stat follows the symlink into blobs/, so broken links are skipped
+
+		if info, err := os.Stat(c); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return c, true
+		}
+	}
+
+	return "", false
 }
 
 // generateResponse handles L2 normalization, model path extraction, and response formatting
