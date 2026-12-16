@@ -19,7 +19,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-const YZMA_LLAMACPP_VERSION string = "v1.1.1"
+const YZMA_LLAMACPP_VERSION string = "v1.2.0"
 
 // YzmaEmbedder implements the `Embedder` interface using the `hybridgroup/yzma` package to derive embeddings.
 type YzmaEmbedder[T Float] struct {
@@ -420,8 +420,8 @@ func (e *YzmaEmbedder[T]) TextEmbeddings(ctx context.Context, req *EmbeddingsReq
 	// llama.cpp aborts the whole process (GGML_ASSERT) if a batch exceeds n_batch so check first.
 
 	max_tokens := int(llama.NBatch(emb_ctx))
-	
-	if  max_tokens > 0 && len(tokens) > max_tokens {
+
+	if max_tokens > 0 && len(tokens) > max_tokens {
 		return nil, fmt.Errorf("Input is too long, %d tokens exceeds the batch size of %d (llama.cpp caps this at the context size, see ?batch-size and ?context-size parameters)", len(tokens), max_tokens)
 	}
 
@@ -944,7 +944,7 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 	}
 
 	for _, p := range parts {
-		
+
 		if p == ".." || p == "" {
 			return "", false
 		}
@@ -966,7 +966,7 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 	// Revision may be a branch/tag name (resolved via refs/) or a commit hash
 
 	path_ref := filepath.Join(repo_dir, "refs", filepath.FromSlash(rev))
-	
+
 	ref, err := os.ReadFile(path_ref)
 
 	if err == nil {

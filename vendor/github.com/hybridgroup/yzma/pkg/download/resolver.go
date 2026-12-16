@@ -155,6 +155,22 @@ func windowsCUDAFromBuilder(upstream string) bool {
 	return build >= windowsCUDABuilderBuild
 }
 
+// macOSX64RemovedBuild is the first build with no macOS x64 release.
+const macOSX64RemovedBuild = 13190
+
+// macOSX64Available reports whether the llama.cpp release for tag has a macOS x64
+// build. A tag that is not a nightly build does not.
+func macOSX64Available(tag string) bool {
+	if !nightlyPattern.MatchString(tag) {
+		return false
+	}
+	build, err := strconv.Atoi(tag[1:])
+	if err != nil {
+		return false
+	}
+	return build < macOSX64RemovedBuild
+}
+
 // llama.cpp renamed its ROCm assets at these two builds.
 const (
 	rocmRenameBuild = 10356
@@ -203,12 +219,13 @@ const (
 	openvino20264Build  = 11024
 	openvino202641Build = 11374
 	openvino20265Build  = 12948
+	openvino202651Build = 13197
 )
 
 // openvinoVersion reports the OpenVINO version in the asset names for tag. A tag that
 // is not a nightly build gets the newest version.
 func openvinoVersion(tag string) string {
-	const current = "2026.5"
+	const current = "2026.5.1"
 	if !nightlyPattern.MatchString(tag) {
 		return current
 	}
@@ -223,6 +240,8 @@ func openvinoVersion(tag string) string {
 		return "2026.4"
 	case build < openvino20265Build:
 		return "2026.4.1"
+	case build < openvino202651Build:
+		return "2026.5"
 	default:
 		return current
 	}
@@ -396,9 +415,12 @@ func defaultResolve(target Target) ([]string, error) {
 		case CPU:
 			if arch == ARM64 {
 				filename = fmt.Sprintf("llama-%s-bin-macos-arm64.tar.gz", tag)
-			} else {
-				filename = fmt.Sprintf("llama-%s-bin-macos-x64.tar.gz", tag)
+				break
 			}
+			if !macOSX64Available(tag) {
+				return nil, fmt.Errorf("%w: llama.cpp has no macOS x64 CPU build after b%d", ErrUnsupportedTarget, macOSX64RemovedBuild-1)
+			}
+			filename = fmt.Sprintf("llama-%s-bin-macos-x64.tar.gz", tag)
 		default:
 			return nil, ErrUnknownProcessor
 		}
@@ -620,6 +642,7 @@ func recordInstall(dest string, target Target, assets []Asset, manifestBody []by
 		Arch:           target.Arch.String(),
 		OS:             target.OS.String(),
 		Processor:      target.Processor.String(),
+		CUDAVersion:    target.CUDAVersion,
 		ManifestSHA256: manifestDigest,
 		Installed:      time.Now().UTC(),
 		Assets:         assets,

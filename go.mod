@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/aaronland/go-roster/v2 v2.0.0
 	github.com/gabriel-vasile/mimetype v1.4.16
-	github.com/hybridgroup/yzma v1.35.0
+	github.com/hybridgroup/yzma v1.36.0
 	github.com/sfomuseum/go-encoderfile v0.0.1
 	github.com/sfomuseum/go-flags v0.12.1
 	github.com/sfomuseum/go-mobileclip v0.1.3
