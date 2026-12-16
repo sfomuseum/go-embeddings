@@ -904,11 +904,15 @@ func (e *YzmaEmbedder[T]) fetchModel(ctx context.Context, model_uri string) (str
 // HF_HUB_CACHE and HF_HOME like the huggingface_hub library does.
 func huggingFaceHubCache() string {
 
-	if d := os.Getenv("HF_HUB_CACHE"); d != "" {
+	d := os.Getenv("HF_HUB_CACHE")
+
+	if d != "" {
 		return d
 	}
 
-	if d := os.Getenv("HF_HOME"); d != "" {
+	d = os.Getenv("HF_HOME")
+
+	if d != "" {
 		return filepath.Join(d, "hub")
 	}
 
@@ -930,7 +934,8 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 		return "", false
 	}
 
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	path := strings.Trim(u.Path, "/")
+	parts := strings.Split(path, "/")
 
 	// org / repo / resolve|blob|raw / rev / file...
 
@@ -939,6 +944,7 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 	}
 
 	for _, p := range parts {
+		
 		if p == ".." || p == "" {
 			return "", false
 		}
@@ -959,7 +965,11 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 
 	// Revision may be a branch/tag name (resolved via refs/) or a commit hash
 
-	if ref, err := os.ReadFile(filepath.Join(repo_dir, "refs", filepath.FromSlash(rev))); err == nil {
+	path_ref := filepath.Join(repo_dir, "refs", filepath.FromSlash(rev))
+	
+	ref, err := os.ReadFile(path_ref)
+
+	if err == nil {
 		candidates = append(candidates, filepath.Join(repo_dir, "snapshots", strings.TrimSpace(string(ref)), rel))
 	}
 
@@ -967,7 +977,9 @@ func findInHuggingFaceCache(u *url.URL) (string, bool) {
 
 	// Last resort: any cached snapshot containing the file
 
-	if matches, err := filepath.Glob(filepath.Join(repo_dir, "snapshots", "*", rel)); err == nil {
+	matches, err := filepath.Glob(filepath.Join(repo_dir, "snapshots", "*", rel))
+
+	if err == nil {
 		candidates = append(candidates, matches...)
 	}
 
