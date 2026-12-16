@@ -652,6 +652,12 @@ $> ./bin/embeddings \
 {"embeddings":[-0.015751032,-0.015909415,0.023781637,0.012932265,-0.029196 ... and so on
 ```
 
+#### Model files
+
+By default, model files are stored and retrieved in a `models` subdirectory of the path associated with the `yzma://` URI. For example, `/usr/local/sfomuseum/yzma/models`.
+
+If a model URI looks like it is hosted on HuggingFace then the code will first check to see whether the model exists in any of the candidate HuggingFace cache directories, for example `~/.cache/huggingface/hub`.
+
 #### See also
 
 * https://yzma.ai/
